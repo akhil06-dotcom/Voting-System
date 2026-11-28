@@ -1,0 +1,15 @@
+import express from 'express';
+import cors from 'cors';
+import crypto from 'crypto';
+const app=express(); app.use(cors()); app.use(express.json());
+const election={id:'EL-2026-041',status:'open',opensAt:'2026-11-20T09:00:00Z',closesAt:'2026-12-02T18:00:00Z'};
+const voters=new Map(['demo-voter'].map(id=>[id,{eligible:true,hasVoted:false,token:crypto.createHash('sha256').update('SV-DEMO-2026').digest('hex')}));
+const ballots=new Map(); const receipts=new Map();
+const audit=[]; const log=(type,status,reference)=>audit.unshift({id:'EV-'+crypto.randomBytes(4).toString('hex').toUpper(),type,status,reference,timestamp:new Date().toISOString()});
+app.get('/api/election',(_,res)=>res.json(election));
+app.get('/api/analytics',(_,res)=>{const total=voters.size+1247; const votes=ballots.size+785; res.json({registered:total,votes,remaining:total-votes,percentage:Math.round(votes/total*100)})});
+app.post('/api/verify-qr',(req,res)=>{const token=req.body.token; const voter=[...voters.values()].find(v=>v.token===token); if(!voter){log('Failed QR verification','Failed','QR-'+Date.now()); return res.status(404).json({verified:false,message:'Verification token not recognized.'})} if(voter.hasVoted)return res.json({verified:false,reason:'already_voted',message:'This voter has already submitted a ballot.'}); voter.eligible?res.json({verified:true,voterId:'VOTER-DEMO-1042'}):res.status(403).json({verified:false,message:'Voter is not eligible.'})});
+app.post('/api/vote',(req,res)=>{const {candidateId,electionId,token}=req.body; if(electionId!==election.id)return res.status(400).json({message:'Invalid election'}); if(Date.now()<new Date(election.opensAt).getTime()||Date.now()>new Date(election.closesAt).getTime())return res.status(400).json({message:'Election is not open'}); const voter=[...voters.values()].find(v=>v.token===token); if(!voter||!voter.eligible)return res.status(403).json({message:'Voter not eligible'}); if(voter.hasVoted)return res.status(409).json({message:'Duplicate ballot prevented'}); voter.hasVoted=true; const ref='TX-'+crypto.randomBytes(8).toString('hex').toUpper(); const receiptId='SVR-'+crypto.randomBytes(5).toString('hex').toUpper(); ballots.set(ref,{candidateId}); receipts.set(receiptId,{receiptId,electionId,ref,status:'Recorded',timestamp:new Date().toISOString(),verification:crypto.createHash('sha256').update(ref).digest('hex').slice(0,16).toUpper()}); log('Ballot recorded','Success',ref); res.json({receipt:receipts.get(receiptId)})});
+app.get('/api/receipt/:id',(req,res)=>receipts.get(req.params.id)?res.json(receipts.get(req.params.id)):res.status(404).json({message:'Receipt not found'}));
+app.get('/api/audit',(_,res)=>res.json(audit));
+app.listen(process.env.PORT||3001,()=>console.log('SmartVote API on http://localhost:3001'));
